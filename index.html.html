@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EcoRecycle</title>
+<style>
+*{box-sizing:border-box;font-family:'Segoe UI',system-ui,sans-serif}
+body{margin:0;background:#090d16;color:#f1f5f9;display:flex;flex-direction:column;align-items:center;padding:12px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-bottom:10px}
+.main{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;max-width:1060px}
+canvas{border:2px solid #334155;border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,.55);max-width:100%;height:auto}
+.side{width:320px;max-width:100%;background:#111827;border:1px solid #1f2937;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px}
+button{padding:7px 11px;border-radius:7px;border:1px solid #374151;background:#1f293b;color:#f8fafc;cursor:pointer;font-weight:600}
+button:hover:not(:disabled){border-color:#4ade80;background:#293548}
+button.active{background:#15803d;border-color:#4ade80}
+button.reset{background:#3f1d1d;border-color:#ef4444;color:#fecaca}
+button.reset:hover{background:#7f1d1d}
+button:disabled{opacity:.4;cursor:not-allowed}
+.inv{display:flex;flex-wrap:wrap;gap:5px;min-height:30px;background:#090d16;padding:6px;border-radius:8px;border:1px solid #1e293b}
+.tag{background:#1e293b;border:1px solid #475569;padding:3px 8px;border-radius:999px;font-size:.78rem}
+.rec{background:#090d16;border:1px solid #1e293b;border-radius:9px;padding:8px}
+.rec-head{display:flex;justify-content:space-between;font-weight:700;font-size:.88rem}
+.rec-ing{font-size:.78rem;color:#94a3b8;margin:3px 0 6px}
+.crafted-box{width:100%;max-width:1014px;margin-top:12px;background:#111827;border:1px solid #1f2937;border-radius:12px;padding:10px 14px}
+.crafted-title{font-weight:700;color:#4ade80;font-size:.92rem;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center}
+.crafted-list{display:flex;flex-wrap:wrap;gap:8px;min-height:34px;align-items:center}
+.crafted-chip{background:#052e16;border:1px solid #22c55e;color:#dcfce7;padding:5px 10px;border-radius:999px;font-size:.82rem;font-weight:600}
+</style>
+</head>
+<body>
+<div class="bar" id="zones"></div>
+<div class="main">
+  <canvas id="c" width="680" height="440"></canvas>
+  <div class="side">
+    <div>
+      <div style="font-weight:700;color:#86efac;margin-bottom:4px">Materials Backpack</div>
+      <div class="inv" id="inv"></div>
+    </div>
+    <div>
+      <div style="font-weight:700;color:#86efac;margin-bottom:4px">Everyday Craft Recipes</div>
+      <div id="recs" style="display:flex;flex-direction:column;gap:7px"></div>
+    </div>
+  </div>
+</div>
+<div class="crafted-box">
+  <div class="crafted-title">
+    <span>Crafted Items Inventory (Auto-Saved)</span>
+    <span id="crafted-count" style="color:#94a3b8;font-size:.8rem">0 items</span>
+  </div>
+  <div class="crafted-list" id="crafted-inv"></div>
+</div>
+<script>
+const SAVE_KEY = "ecorecycle_save_v1";
+const cv = document.getElementById("c"), cx = cv.getContext("2d");
+const Z = {
+  Park: ["Bottle", "Can", "Dry Twig"],
+  Workshop: ["Copper Wire", "Battery", "Gear"],
+  Beach: ["Sea Glass", "Nautical Rope", "Driftwood"]
+};
+const REC = [
+  {name: "Desk Pen Holder", ing: ["Bottle", "Can", "Dry Twig"]},
+  {name: "Camping Flashlight", ing: ["Sea Glass", "Battery", "Copper Wire"]},
+  {name: "Wooden Coat Hook", ing: ["Driftwood", "Dry Twig", "Nautical Rope"]},
+  {name: "Wind Chime", ing: ["Gear", "Copper Wire", "Can"]}
+];
+const S = {
+  zone: "Park",
+  p: {x: 340, y: 290, walk: 0, facing: 1},
+  b: {x: 340, y: 155},
+  keys: {},
+  items: [],
+  sparks: [],
+  inv: [],
+  crafted: [],
+  msg: "Move with WASD/Arrows and collect materials on the ground!",
+  t: 0,
+  lastNear: false
+};
+
+function saveProgress() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({zone: S.zone, inv: S.inv, crafted: S.crafted})); } catch (e) {}
+}
+
+function loadProgress() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (d.zone && Z[d.zone]) S.zone = d.zone;
+    if (Array.isArray(d.inv)) S.inv = d.inv;
+    if (Array.isArray(d.crafted)) S.crafted = d.crafted;
+    if (S.inv.length || S.crafted.length) S.msg = "Progress loaded from browser storage!";
+  } catch (e) {}
+}
+
+function resetProgress() {
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  S.inv = [];
+  S.crafted = [];
+  S.zone = "Park";
+  S.msg = "Progress reset!";
+  spawnItems();
+}
+
+function spawnItems() {
+  const pool = Z[S.zone];
+  S.items = [];
+  for (let i = 0; i < 6; i++) {
+    S.items.push({
+      type: pool[i % pool.length],
+      x: 75 + ((i * 105 + Math.floor(Math.random() * 45)) % 530),
+      y: 215 + ((i * 53 + Math.floor(Math.random() * 40)) % 175),
+      rot: (Math.random() - .5) * .25
+    });
+  }
+  renderUI();
+}
+
+function hasIng(req) {
+  const c = {};
+  for (const r of req) c[r] = (c[r] || 0) + 1;
+  return Object.entries(c).every(([k, v]) => S.inv.filter(x => x === k).length >= v);
+}
+
+function isNearBench() {
+  return Math.hypot(S.p.x - S.b.x, S.p.y - S.b.y) < 92;
+}
+
+function addSparks(x, y, color) {
+  for (let i = 0; i < 16; i++) {
+    const a = (Math.PI * 2 * i) / 16 + Math.random() * .3, sp = 1.2 + Math.random() * 2.5;
+    S.sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 26, color});
+  }
+}
+
+function craft(idx) {
+  const r = REC[idx];
+  if (!isNearBench()) { S.msg = "Get closer to the Recycling Bench!"; renderUI(); return; }
+  if (!hasIng(r.ing)) { S.msg = "Missing materials for " + r.name + "!"; renderUI(); return; }
+  for (const item of r.ing) {
+    const i = S.inv.indexOf(item);
+    if (i !== -1) S.inv.splice(i, 1);
+  }
+  S.crafted.push(r.name);
+  saveProgress();
+  addSparks(S.b.x, S.b.y - 10, "#4ade80");
+  S.msg = "Crafted and saved: " + r.name + "!";
+  renderUI();
+}
+
+function selectZone(z) {
+  S.zone = z;
+  S.msg = "Area: " + z;
+  saveProgress();
+  spawnItems();
+}
+
+function renderCraftedInv() {
+  const box = document.getElementById("crafted-inv"), cnt = document.getElementById("crafted-count");
+  cnt.textContent = S.crafted.length + (S.crafted.length === 1 ? " item" : " items");
+  if (!S.crafted.length) {
+    box.innerHTML = "<span style='color:#64748b;font-size:.82rem'>No crafted items yet. Collect materials and head to the Recycling Bench.</span>";
+    return;
+  }
+  const freq = {};
+  for (const name of S.crafted) freq[name] = (freq[name] || 0) + 1;
+  box.innerHTML = Object.entries(freq).map(([name, q]) => `<span class="crafted-chip">${name}${q > 1 ? " x" + q : ""}</span>`).join("");
+}
+
+function renderUI() {
+  document.getElementById("zones").innerHTML =
+    Object.keys(Z).map(z => `<button class="${S.zone === z ? "active" : ""}" onclick="selectZone('${z}')">${z}</button>`).join("") +
+    `<button class="reset" onclick="resetProgress()">Reset Save</button>`;
+  document.getElementById("inv").innerHTML = S.inv.length
+    ? S.inv.map(x => `<span class="tag">${x}</span>`).join("")
+    : "<span style='color:#64748b;font-size:.8rem'>Empty backpack</span>";
+  document.getElementById("recs").innerHTML = REC.map((r, i) => {
+    const okIng = hasIng(r.ing), near = isNearBench(), q = S.crafted.filter(x => x === r.name).length;
+    const label = !okIng ? "Missing materials" : !near ? "Go to Bench" : "Craft item";
+    return `<div class="rec"><div class="rec-head"><span>${r.name}</span><span style="color:#4ade80;font-size:.75rem">${q > 0 ? "x" + q : ""}</span></div><div class="rec-ing">${r.ing.join(" + ")}</div><button style="width:100%" ${okIng && near ? "" : "disabled"} onclick="craft(${i})">${label}</button></div>`;
+  }).join("");
+  renderCraftedInv();
+}
+
+window.addEventListener("keydown", e => { S.keys[e.key.toLowerCase()] = true; });
+window.addEventListener("keyup", e => { S.keys[e.key.toLowerCase()] = false; });
+
+function drawPark() {
+  const sky = cx.createLinearGradient(0, 0, 0, 135);
+  sky.addColorStop(0, "#0ea5e9"); sky.addColorStop(1, "#bae6fd");
+  cx.fillStyle = sky; cx.fillRect(0, 0, 680, 135);
+  cx.fillStyle = "#fde047"; cx.beginPath(); cx.arc(600, 48, 22, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = "#16a34a";
+  cx.beginPath(); cx.ellipse(170, 135, 230, 32, 0, 0, Math.PI * 2); cx.fill();
+  cx.beginPath(); cx.ellipse(520, 135, 260, 36, 0, 0, Math.PI * 2); cx.fill();
+  const grass = cx.createLinearGradient(0, 135, 0, 440);
+  grass.addColorStop(0, "#22c55e"); grass.addColorStop(1, "#14532d");
+  cx.fillStyle = grass; cx.fillRect(0, 135, 680, 305);
+  cx.fillStyle = "#c8bea6"; cx.beginPath(); cx.ellipse(340, 295, 260, 86, 0, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = "#b2a68d"; cx.beginPath(); cx.ellipse(340, 295, 235, 70, 0, 0, Math.PI * 2); cx.fill();
+  [65, 130, 615].forEach(tx => {
+    cx.fillStyle = "#582c0c"; cx.fillRect(tx - 7, 95, 14, 50);
+    cx.fillStyle = "#14532d"; cx.beginPath(); cx.arc(tx, 80, 36, 0, Math.PI * 2); cx.fill();
+    cx.fillStyle = "#16a34a"; cx.beginPath(); cx.arc(tx - 12, 74, 24, 0, Math.PI * 2); cx.fill();
+    cx.fillStyle = "#22c55e"; cx.beginPath(); cx.arc(tx + 10, 76, 22, 0, Math.PI * 2); cx.fill();
+  });
+}
+
+function drawWorkshop() {
+  cx.fillStyle = "#1e293b"; cx.fillRect(0, 0, 680, 148);
+  cx.fillStyle = "#334155"; cx.fillRect(0, 148, 680, 292);
+  cx.strokeStyle = "#475569";
+  for (let x = 0; x < 680; x += 68) { cx.beginPath(); cx.moveTo(x, 148); cx.lineTo(x, 440); cx.stroke(); }
+  for (let y = 148; y < 440; y += 48) { cx.beginPath(); cx.moveTo(0, y); cx.lineTo(680, y); cx.stroke(); }
+  [85, 485].forEach(sx => {
+    cx.fillStyle = "#0f172a"; cx.fillRect(sx, 48, 120, 66);
+    cx.fillStyle = "#475569"; cx.fillRect(sx + 6, 62, 108, 4); cx.fillRect(sx + 6, 88, 108, 4);
+    cx.fillStyle = "#f59e0b"; cx.fillRect(sx + 12, 48, 22, 14); cx.fillRect(sx + 40, 48, 22, 14);
+    cx.fillStyle = "#38bdf8"; cx.fillRect(sx + 12, 74, 24, 14); cx.fillStyle = "#22c55e"; cx.fillRect(sx + 44, 74, 28, 14);
+  });
+  [180, 500].forEach(lx => {
+    cx.fillStyle = "#0f172a"; cx.fillRect(lx - 46, 18, 92, 8);
+    cx.fillStyle = "#e0f2fe"; cx.fillRect(lx - 40, 21, 80, 3);
+    cx.fillStyle = "rgba(224,242,254,.08)";
+    cx.beginPath(); cx.moveTo(lx - 40, 24); cx.lineTo(lx + 40, 24); cx.lineTo(lx + 95, 148); cx.lineTo(lx - 95, 148); cx.fill();
+  });
+}
+
+function drawBeach() {
+  const sky = cx.createLinearGradient(0, 0, 0, 120);
+  sky.addColorStop(0, "#0284c7"); sky.addColorStop(1, "#bae6fd");
+  cx.fillStyle = sky; cx.fillRect(0, 0, 680, 120);
+  cx.fillStyle = "#fde047"; cx.beginPath(); cx.arc(95, 42, 22, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = "#0369a1"; cx.fillRect(0, 120, 680, 68);
+  const wv = Math.sin(S.t * 2.2) * 5;
+  cx.fillStyle = "rgba(255,255,255,.72)"; cx.fillRect(0, 184 + wv, 680, 7);
+  const sand = cx.createLinearGradient(0, 190, 0, 440);
+  sand.addColorStop(0, "#fde68a"); sand.addColorStop(1, "#eab308");
+  cx.fillStyle = sand; cx.fillRect(0, 190 + wv, 680, 250 - wv);
+  cx.strokeStyle = "#ca8a04"; cx.lineWidth = 1.5;
+  cx.beginPath(); cx.ellipse(165, 275, 80, 16, 0, 0, Math.PI * 2); cx.stroke();
+  cx.beginPath(); cx.ellipse(520, 330, 75, 15, 0, 0, Math.PI * 2); cx.stroke();
+}
+
+function drawGround() {
+  if (S.zone === "Park") drawPark();
+  else if (S.zone === "Workshop") drawWorkshop();
+  else drawBeach();
+}
+
+function drawBench() {
+  const b = S.b, ok = isNearBench();
+  cx.fillStyle = "rgba(0,0,0,.35)"; cx.beginPath(); cx.ellipse(b.x, b.y + 28, 76, 14, 0, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = "#475569"; cx.fillRect(b.x - 58, b.y + 4, 12, 24); cx.fillRect(b.x + 46, b.y + 4, 12, 24);
+  cx.fillStyle = "#92400e"; cx.fillRect(b.x - 68, b.y - 12, 136, 18);
+  cx.strokeStyle = ok ? "#4ade80" : "#64748b"; cx.lineWidth = ok ? 3 : 1.5; cx.strokeRect(b.x - 68, b.y - 12, 136, 18);
+  cx.fillStyle = ok ? "#16a34a" : "#1e293b"; cx.fillRect(b.x - 56, b.y - 32, 112, 18);
+  cx.fillStyle = "#fff"; cx.font = "bold 10.5px sans-serif"; cx.textAlign = "center"; cx.fillText("RECYCLING BENCH", b.x, b.y - 19);
+}
+
+function drawGroundMaterial(item) {
+  cx.fillStyle = "rgba(0,0,0,.32)"; cx.beginPath(); cx.ellipse(item.x, item.y + 12, 14, 5.5, 0, 0, Math.PI * 2); cx.fill();
+  cx.save(); cx.translate(item.x, item.y); cx.rotate(item.rot);
+  if (item.type === "Bottle") {
+    cx.fillStyle = "#0284c7"; cx.fillRect(-3, -15, 6, 4);
+    cx.fillStyle = "rgba(125,211,252,.88)"; cx.beginPath(); cx.roundRect(-6, -11, 12, 22, 3); cx.fill();
+    cx.strokeStyle = "#0369a1"; cx.lineWidth = 1.5; cx.stroke();
+  } else if (item.type === "Can") {
+    cx.fillStyle = "#e2e8f0"; cx.beginPath(); cx.roundRect(-7, -10, 14, 20, 2); cx.fill();
+    cx.strokeStyle = "#475569"; cx.lineWidth = 1.2; cx.stroke();
+    cx.fillStyle = "#ef4444"; cx.fillRect(-7, -3, 14, 7);
+  } else if (item.type === "Dry Twig") {
+    cx.strokeStyle = "#78350f"; cx.lineWidth = 4.5; cx.lineCap = "round";
+    cx.beginPath(); cx.moveTo(-11, 5); cx.lineTo(11, -5); cx.moveTo(1, 0); cx.lineTo(8, -10); cx.stroke();
+  } else if (item.type === "Copper Wire") {
+    cx.strokeStyle = "#ea580c"; cx.lineWidth = 4; cx.beginPath(); cx.arc(0, 0, 8.5, 0, Math.PI * 2); cx.stroke();
+  } else if (item.type === "Battery") {
+    cx.fillStyle = "#facc15"; cx.fillRect(-3, -13, 6, 3);
+    cx.fillStyle = "#1e293b"; cx.beginPath(); cx.roundRect(-7, -10, 14, 20, 2); cx.fill();
+    cx.fillStyle = "#facc15"; cx.fillRect(-7, -10, 14, 6);
+  } else if (item.type === "Gear") {
+    cx.fillStyle = "#94a3b8"; cx.beginPath(); cx.arc(0, 0, 8, 0, Math.PI * 2); cx.fill();
+    cx.strokeStyle = "#e2e8f0"; cx.lineWidth = 2.5; cx.setLineDash([3, 3]);
+    cx.beginPath(); cx.arc(0, 0, 10, 0, Math.PI * 2); cx.stroke(); cx.setLineDash([]);
+  } else if (item.type === "Sea Glass") {
+    cx.fillStyle = "rgba(94,234,212,.85)"; cx.beginPath(); cx.ellipse(0, 0, 10, 7, .3, 0, Math.PI * 2); cx.fill();
+    cx.strokeStyle = "#0f766e"; cx.lineWidth = 1.5; cx.stroke();
+  } else if (item.type === "Nautical Rope") {
+    cx.strokeStyle = "#eab308"; cx.lineWidth = 3.5;
+    cx.beginPath(); cx.arc(-3, 0, 6, 0, Math.PI * 2); cx.arc(3, 0, 6, 0, Math.PI * 2); cx.stroke();
+  } else {
+    cx.fillStyle = "#92400e"; cx.beginPath(); cx.roundRect(-12, -6, 24, 12, 3); cx.fill();
+    cx.strokeStyle = "#451a03"; cx.lineWidth = 1.5; cx.stroke();
+  }
+  cx.restore();
+  cx.fillStyle = "rgba(15,23,42,.78)"; cx.beginPath(); cx.roundRect(item.x - 44, item.y - 29, 88, 14, 4); cx.fill();
+  cx.fillStyle = "#f8fafc"; cx.font = "bold 9.5px sans-serif"; cx.textAlign = "center"; cx.fillText(item.type, item.x, item.y - 19);
+}
+
+function drawPerson() {
+  const p = S.p, swing = Math.sin(p.walk) * 6;
+  cx.fillStyle = "rgba(0,0,0,.35)"; cx.beginPath(); cx.ellipse(p.x, p.y + 22, 16, 6, 0, 0, Math.PI * 2); cx.fill();
+  cx.strokeStyle = "#1e3a8a"; cx.lineWidth = 5; cx.lineCap = "round";
+  cx.beginPath(); cx.moveTo(p.x - 5, p.y + 7); cx.lineTo(p.x - 5 + swing * .4, p.y + 20); cx.stroke();
+  cx.beginPath(); cx.moveTo(p.x + 5, p.y + 7); cx.lineTo(p.x + 5 - swing * .4, p.y + 20); cx.stroke();
+  cx.fillStyle = "#166534"; cx.beginPath(); cx.roundRect(p.x - (p.facing > 0 ? 14 : 2), p.y - 11, 12, 17, 4); cx.fill();
+  cx.fillStyle = "#22c55e"; cx.beginPath(); cx.roundRect(p.x - 10, p.y - 12, 20, 21, 6); cx.fill();
+  cx.fillStyle = "#fef08a"; cx.fillRect(p.x - 10, p.y - 2, 20, 3.5);
+  cx.strokeStyle = "#fed7aa"; cx.lineWidth = 4; cx.beginPath(); cx.moveTo(p.x, p.y - 7); cx.lineTo(p.x - swing, p.y + 5); cx.stroke();
+  cx.fillStyle = "#fed7aa"; cx.beginPath(); cx.arc(p.x, p.y - 20, 9.5, 0, Math.PI * 2); cx.fill();
+  cx.fillStyle = "#15803d"; cx.beginPath(); cx.arc(p.x, p.y - 22, 9.5, Math.PI, 0); cx.fill();
+  cx.fillRect(p.x - (p.facing > 0 ? 2 : 11), p.y - 23, 13, 3);
+  cx.fillStyle = "#0f172a"; cx.beginPath(); cx.arc(p.x + p.facing * 4, p.y - 19.5, 1.7, 0, Math.PI * 2); cx.fill();
+}
+
+function loop() {
+  S.t += .04;
+  let dx = (S.keys["d"] || S.keys["arrowright"] ? 1 : 0) - (S.keys["a"] || S.keys["arrowleft"] ? 1 : 0);
+  let dy = (S.keys["s"] || S.keys["arrowdown"] ? 1 : 0) - (S.keys["w"] || S.keys["arrowup"] ? 1 : 0);
+  if (dx || dy) {
+    const l = Math.hypot(dx, dy);
+    S.p.x += dx / l * 3.4; S.p.y += dy / l * 3.4; S.p.walk += .26;
+    if (dx) S.p.facing = dx > 0 ? 1 : -1;
+  } else {
+    S.p.walk = 0;
+  }
+  S.p.x = Math.max(28, Math.min(652, S.p.x));
+  S.p.y = Math.max(175, Math.min(415, S.p.y));
+  const nowNear = isNearBench();
+  if (nowNear !== S.lastNear) { S.lastNear = nowNear; renderUI(); }
+  for (let i = S.items.length - 1; i >= 0; i--) {
+    const it = S.items[i];
+    if (Math.hypot(S.p.x - it.x, S.p.y - it.y) < 30) {
+      S.inv.push(it.type);
+      saveProgress();
+      addSparks(it.x, it.y, "#4ade80");
+      S.msg = "Collected: " + it.type;
+      S.items.splice(i, 1);
+      if (!S.items.length) { spawnItems(); S.msg = "New materials appeared on the ground!"; }
+      renderUI();
+    }
+  }
+  S.sparks = S.sparks.filter(sp => { sp.x += sp.vx; sp.y += sp.vy; sp.life -= 1; return sp.life > 0; });
+  drawGround();
+  drawBench();
+  S.items.forEach(drawGroundMaterial);
+  drawPerson();
+  for (const sp of S.sparks) {
+    cx.fillStyle = sp.color; cx.beginPath(); cx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2); cx.fill();
+  }
+  cx.fillStyle = "rgba(15,23,42,.85)"; cx.beginPath(); cx.roundRect(150, 405, 380, 26, 6); cx.fill();
+  cx.fillStyle = "#f8fafc"; cx.font = "bold 12px sans-serif"; cx.textAlign = "center"; cx.fillText(S.msg, 340, 422);
+  requestAnimationFrame(loop);
+}
+
+loadProgress();
+spawnItems();
+renderUI();
+loop();
+</script>
+</body>
+</html>
